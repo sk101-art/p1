@@ -58,3 +58,5 @@ _verify_log.txt
 _tree_check.txt
 _phase2_tree.txt
 *.tmp
+chroma_memory_db/
+.chroma_memory_db_lease.json
