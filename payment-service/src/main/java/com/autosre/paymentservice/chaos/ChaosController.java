@@ -276,8 +276,90 @@ public class ChaosController {
         return ResponseEntity.ok(response);
     }
 
+    private static final AtomicBoolean cpuBurnActive = new AtomicBoolean(false);
+    private static volatile long latencyMs = 0L;
+    private static volatile double errorRate = 0.0;
+    private static volatile long expiresAtEpochMs = 0L;
+
+    @GetMapping("/latency")
+    public ResponseEntity<?> setLatency(
+            @RequestHeader(value = "X-Chaos-Token", required = false) String token,
+            @RequestParam(defaultValue = "1500") long ms,
+            @RequestParam(defaultValue = "120") int ttlSec) {
+        validateToken(token);
+        latencyMs = Math.max(0L, ms);
+        expiresAtEpochMs = System.currentTimeMillis() + (ttlSec * 1000L);
+        return ResponseEntity.ok(Map.of("status", "latency_set", "ms", latencyMs, "ttl_sec", ttlSec));
+    }
+
+    @GetMapping("/errors")
+    public ResponseEntity<?> setErrors(
+            @RequestHeader(value = "X-Chaos-Token", required = false) String token,
+            @RequestParam(defaultValue = "0.5") double rate,
+            @RequestParam(defaultValue = "120") int ttlSec) {
+        validateToken(token);
+        errorRate = Math.max(0.0, Math.min(1.0, rate));
+        expiresAtEpochMs = System.currentTimeMillis() + (ttlSec * 1000L);
+        return ResponseEntity.ok(Map.of("status", "errors_set", "rate", errorRate, "ttl_sec", ttlSec));
+    }
+
+    @GetMapping("/cpu-burn")
+    public ResponseEntity<?> cpuBurn(
+            @RequestHeader(value = "X-Chaos-Token", required = false) String token,
+            @RequestParam(defaultValue = "2") int threads,
+            @RequestParam(defaultValue = "60") int ttlSec) {
+        validateToken(token);
+        cpuBurnActive.set(true);
+        expiresAtEpochMs = System.currentTimeMillis() + (ttlSec * 1000L);
+        int count = Math.max(1, Math.min(4, threads));
+        for (int i = 0; i < count; i++) {
+            Thread t = new Thread(() -> {
+                long end = System.currentTimeMillis() + (ttlSec * 1000L);
+                while (cpuBurnActive.get() && System.currentTimeMillis() < end && !Thread.currentThread().isInterrupted()) {
+                    Math.sqrt(System.nanoTime());
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        return ResponseEntity.ok(Map.of("status", "cpu_burn_started", "threads", count, "ttl_sec", ttlSec));
+    }
+
+    @GetMapping("/pool-exhaust")
+    public ResponseEntity<?> poolExhaustAlias(
+            @RequestHeader(value = "X-Chaos-Token", required = false) String token) {
+        return exhaustPool(token);
+    }
+
+    @GetMapping("/clear")
+    public ResponseEntity<?> clearAll(
+            @RequestHeader(value = "X-Chaos-Token", required = false) String token) {
+        validateToken(token);
+        cleanup();
+        return ResponseEntity.ok(Map.of("status", "cleared"));
+    }
+
+    @GetMapping("/status")
+    public ResponseEntity<?> status() {
+        long now = System.currentTimeMillis();
+        if (expiresAtEpochMs > 0 && now > expiresAtEpochMs) {
+            cleanup();
+        }
+        Map<String, Object> s = new HashMap<>();
+        s.put("latency_ms", latencyMs);
+        s.put("error_rate", errorRate);
+        s.put("cpu_burn", cpuBurnActive.get());
+        s.put("memory_leak_mb", memoryLeakList.size());
+        s.put("expires_in_sec", expiresAtEpochMs > now ? (expiresAtEpochMs - now) / 1000 : 0);
+        return ResponseEntity.ok(s);
+    }
+
     @PreDestroy
     public void cleanup() {
+        latencyMs = 0L;
+        errorRate = 0.0;
+        cpuBurnActive.set(false);
+        expiresAtEpochMs = 0L;
         memoryLeakList.clear();
         deadlockCancelled.set(true);
         for (Thread t : deadlockThreads) {

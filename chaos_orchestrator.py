@@ -234,6 +234,42 @@ def apply_fault(fault_name: str, target: str, params: Optional[Dict[str, Any]] =
         except requests.exceptions.RequestException as e:
             logger.warning(f"HTTP pool exhaustion trigger error: {e}")
 
+    elif fault_name == "stop_container":
+        c = get_container(target)
+        c.stop(timeout=5)
+        logger.info(f"Stopped container {target}")
+
+    elif fault_name == "network_partition":
+        c = get_container(target)
+        nets = list((c.attrs.get("NetworkSettings", {}).get("Networks") or {}).keys())
+        net_name = params.get("network") or (nets[0] if nets else "laptop1_default")
+        client = docker.from_env()
+        net = client.networks.get(net_name)
+        net.disconnect(c)
+        params["network"] = net_name
+        logger.info(f"Disconnected {target} from network {net_name}")
+
+    elif fault_name == "http_cpu_burn":
+        url = get_service_url(target)
+        threads = int(params.get("threads", 2))
+        ttl = int(params.get("ttl_sec", 120))
+        r = requests.get(f"{url}/chaos/cpu-burn?threads={threads}&ttlSec={ttl}", headers=headers, timeout=5)
+        logger.info(f"HTTP CPU burn trigger: {r.status_code} - {r.text}")
+
+    elif fault_name == "http_latency":
+        url = get_service_url(target)
+        ms = int(params.get("ms", 1500))
+        ttl = int(params.get("ttl_sec", 120))
+        r = requests.get(f"{url}/chaos/latency?ms={ms}&ttlSec={ttl}", headers=headers, timeout=5)
+        logger.info(f"HTTP latency trigger: {r.status_code} - {r.text}")
+
+    elif fault_name == "http_errors":
+        url = get_service_url(target)
+        rate = float(params.get("rate", 0.5))
+        ttl = int(params.get("ttl_sec", 120))
+        r = requests.get(f"{url}/chaos/errors?rate={rate}&ttlSec={ttl}", headers=headers, timeout=5)
+        logger.info(f"HTTP errors trigger: {r.status_code} - {r.text}")
+
     else:
         raise ValueError(f"Unknown fault: {fault_name}")
 
@@ -338,6 +374,27 @@ def recover_fault(fault_name: str, target: str, orig_config: Optional[Dict[str, 
             scenario_id=scenario_id
         )
         return
+
+    elif fault_name == "stop_container":
+        c = get_container(target)
+        c.start()
+        logger.info(f"Started container {target}")
+
+    elif fault_name == "network_partition":
+        c = get_container(target)
+        net_name = orig_config.get("network") or "laptop1_default"
+        client = docker.from_env()
+        net = client.networks.get(net_name)
+        net.connect(c)
+        logger.info(f"Reconnected {target} to network {net_name}")
+
+    elif fault_name in ["http_cpu_burn", "http_latency", "http_errors"]:
+        url = get_service_url(target)
+        try:
+            r = requests.get(f"{url}/chaos/clear", headers=headers, timeout=5)
+            logger.info(f"Cleared HTTP chaos on {target}: {r.status_code}")
+        except requests.exceptions.RequestException as e:
+            logger.warning(f"Failed to clear HTTP chaos on {target}: {e}")
 
     elif fault_name in ["unpause_container", "restart_container", "kill_container", "http_slow", "http_throw", "http_exhaust_pool"]:
         logger.info(f"No recovery required for '{fault_name}'")
